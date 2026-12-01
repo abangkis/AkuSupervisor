@@ -1,10 +1,11 @@
 #![allow(unsafe_code)]
 
+use crate::platform::log_pump::{LogThread, RotatingLogWriter};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::File;
+use std::io::{self, Read};
 use std::mem::{size_of, size_of_val};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
@@ -54,8 +55,6 @@ const MAX_OWNED_PROCESSES: usize = 65_536;
 const FORCE_EXIT_CODE: u32 = 1;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const FORCED_SHUTDOWN_CONFIRMATION: Duration = Duration::from_secs(5);
-const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
-const LOG_GENERATIONS: usize = 5;
 
 /// A process tree bounded by a Windows Job Object created in this session.
 #[derive(Debug)]
@@ -806,137 +805,16 @@ impl Drop for OwnedProcessTree {
     }
 }
 
-#[derive(Debug)]
-struct LogThread {
-    path: PathBuf,
-    handle: thread::JoinHandle<io::Result<()>>,
-}
-
 fn spawn_log_thread(
-    mut reader: impl Read + Send + 'static,
-    mut writer: RotatingLogWriter,
+    reader: impl Read + Send + 'static,
+    writer: RotatingLogWriter,
     service_id: Option<String>,
     log_sink: Option<Arc<dyn ServiceLogSink>>,
     stream: CapturedLogStream,
 ) -> Result<LogThread, ProcessTreeError> {
     let path = writer.path.clone();
-    let thread_path = path.clone();
-    let handle = thread::Builder::new()
-        .name("aku-supervisor-log-pump".to_owned())
-        .spawn(move || {
-            let result = (|| {
-                let mut buffer = [0_u8; 8 * 1024];
-                loop {
-                    let bytes_read = reader.read(&mut buffer)?;
-                    if bytes_read == 0 {
-                        break;
-                    }
-                    writer.write_all(&buffer[..bytes_read])?;
-                    if let (Some(service_id), Some(log_sink)) =
-                        (service_id.as_deref(), log_sink.as_ref())
-                    {
-                        log_sink.publish(service_id, stream, &buffer[..bytes_read]);
-                    }
-                }
-                writer.flush()
-            })();
-            if let (Some(service_id), Some(log_sink)) = (service_id.as_deref(), log_sink.as_ref()) {
-                log_sink.close_stream(service_id, stream);
-            }
-            result
-        })
-        .map_err(|source| ProcessTreeError::LogSetup {
-            path: thread_path,
-            source,
-        })?;
-    Ok(LogThread { path, handle })
-}
-
-#[derive(Debug)]
-struct RotatingLogWriter {
-    path: PathBuf,
-    file: Option<File>,
-    bytes: u64,
-}
-
-impl RotatingLogWriter {
-    fn open(path: &Path) -> io::Result<Self> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut writer = Self {
-            path: path.to_owned(),
-            file: None,
-            bytes: fs::metadata(path).map_or(0, |metadata| metadata.len()),
-        };
-        if writer.bytes >= MAX_LOG_BYTES {
-            writer.rotate()?;
-        } else {
-            writer.open_active()?;
-        }
-        Ok(writer)
-    }
-
-    fn open_active(&mut self) -> io::Result<()> {
-        self.file = Some(
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)?,
-        );
-        self.bytes = fs::metadata(&self.path).map_or(0, |metadata| metadata.len());
-        Ok(())
-    }
-
-    fn rotate(&mut self) -> io::Result<()> {
-        self.file.take();
-        let oldest = generation_path(&self.path, LOG_GENERATIONS);
-        if oldest.exists() {
-            fs::remove_file(oldest)?;
-        }
-        for generation in (1..LOG_GENERATIONS).rev() {
-            let source = generation_path(&self.path, generation);
-            if source.exists() {
-                fs::rename(source, generation_path(&self.path, generation + 1))?;
-            }
-        }
-        if self.path.exists() {
-            fs::rename(&self.path, generation_path(&self.path, 1))?;
-        }
-        self.bytes = 0;
-        self.open_active()
-    }
-}
-
-impl Write for RotatingLogWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let mut offset = 0;
-        while offset < buffer.len() {
-            if self.bytes >= MAX_LOG_BYTES {
-                self.rotate()?;
-            }
-            let available = usize::try_from(MAX_LOG_BYTES - self.bytes)
-                .unwrap_or(usize::MAX)
-                .min(buffer.len() - offset);
-            self.file
-                .as_mut()
-                .expect("active log file is open")
-                .write_all(&buffer[offset..offset + available])?;
-            self.bytes += u64::try_from(available).expect("write length fits u64");
-            offset += available;
-        }
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.as_mut().expect("active log file is open").flush()
-    }
-}
-
-fn generation_path(path: &Path, generation: usize) -> PathBuf {
-    let mut value = path.as_os_str().to_os_string();
-    value.push(format!(".{generation}"));
-    PathBuf::from(value)
+    crate::platform::log_pump::spawn_log_thread(reader, writer, service_id, log_sink, stream)
+        .map_err(|source| ProcessTreeError::LogSetup { path, source })
 }
 
 /// Stage-specific Windows process ownership error.
@@ -1349,13 +1227,10 @@ fn terminate_suspended_child(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
-    use std::fs;
-    use std::io::Write;
     use std::process::Command;
 
     use super::{
-        MAX_LOG_BYTES, MAX_OWNED_PROCESSES, RotatingLogWriter, build_command_line,
-        expanded_job_pid_capacity, generation_path, is_batch_program,
+        MAX_OWNED_PROCESSES, build_command_line, expanded_job_pid_capacity, is_batch_program,
         resume_first_suspended_candidate,
     };
 
@@ -1452,35 +1327,5 @@ mod tests {
         assert!(is_batch_program(OsStr::new(r"C:\tools\build.bat")));
         assert!(!is_batch_program(OsStr::new(r"C:\tools\service.exe")));
         assert!(!is_batch_program(OsStr::new(r"C:\tools\not-a-cmd.txt")));
-    }
-
-    #[test]
-    fn service_log_rotates_while_output_is_streaming() {
-        let directory = std::env::temp_dir().join(format!(
-            "aku-supervisor-log-rotation-{}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&directory).expect("create rotation test directory");
-        let path = directory.join("service.stdout.log");
-        let mut writer = RotatingLogWriter::open(&path).expect("open rotating log");
-        writer
-            .write_all(&vec![
-                b'x';
-                usize::try_from(MAX_LOG_BYTES)
-                    .expect("test log size fits usize")
-                    + 3
-            ])
-            .expect("write across rotation boundary");
-        writer.flush().expect("flush active log");
-        drop(writer);
-
-        assert_eq!(fs::metadata(&path).expect("active log").len(), 3);
-        assert_eq!(
-            fs::metadata(generation_path(&path, 1))
-                .expect("first generation")
-                .len(),
-            MAX_LOG_BYTES
-        );
-        fs::remove_dir_all(directory).ok();
     }
 }

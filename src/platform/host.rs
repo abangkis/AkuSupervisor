@@ -1,7 +1,7 @@
 //! Compile-time composition root for the active operating-system backend.
 //!
 //! Foreground interaction and control-plane code depend on this module rather
-//! than importing a native adapter directly. A future Linux or macOS backend
+//! than importing a native adapter directly. Each backend
 //! supplies the same host-facing construction functions without copying the
 //! foreground lifecycle loop.
 
@@ -69,7 +69,9 @@ mod active {
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+use crate::platform::macos as active;
+
 pub use active::{
     HostRegistry, HostShutdown, HostShutdownError, HostTokenPermissionError, create_registry,
     generate_control_token, harden_runtime_token_permissions, install_shutdown,

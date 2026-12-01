@@ -1,6 +1,31 @@
 # Platform Portability Boundary
 
-Status: **Windows implemented; Linux and macOS adapters reserved**
+**Windows and macOS have native foreground adapters. Linux remains planned.**
+
+## macOS foreground services
+
+The macOS spawner calls `setsid` before executing the registered command.
+Descendants normally inherit this private session and process group. The
+supervisor reads kernel group membership through libproc and observes launcher
+exit with `waitid(WNOWAIT)`. It retains the waitable child until it releases
+the tree, reserving the numeric group ID across launcher exit. Stop sends
+`SIGTERM` to the group, waits the configured grace period, then sends
+`SIGKILL` if members remain. The same foreground loop handles Ctrl+C,
+SIGTERM, authenticated shutdown, restart and service reconciliation.
+
+Register foreground commands that keep their workers in this group. A worker
+that creates a new group or session leaves the ownership boundary. Abrupt loss
+of the supervisor (for example, SIGKILL) can also leave workers running.
+Windows Job Objects provide stronger containment in those cases.
+
+The port inspector reads the system TCP listener table using macOS netstat.
+The macOS and Windows log pumps share durable rotation and live publication.
+Token creation uses 32 bytes from the OS random device, owner-only file mode
+and an empty extended ACL. Use native tests on a Mac to exercise these paths:
+
+```sh
+cargo test --locked --features test-fixtures
+```
 
 ## Layer rule
 
@@ -17,8 +42,8 @@ CLI / HTTP / configuration adapters
               |
        +------+------+
        |             |
-   Windows       Linux / macOS
- implemented       future
+Windows / macOS      Linux
+ implemented        planned
 ```
 
 The domain and application layers may use only platform-neutral contracts from
@@ -67,18 +92,17 @@ RuntimeToken (shared adapter)
   +----------+-----------+----------------+
   |                      |                |
 Windows CNG          Linux native     macOS native
-implemented          future           future
-BCryptGenRandom      getrandom(2)     SecRandomCopyBytes
+implemented          future           implemented
+BCryptGenRandom      getrandom(2)     /dev/urandom
 ```
 
 `BCryptGenRandom` exists only in `src/platform/windows/secure_random.rs` and is
 selected through the Windows composition root. Neither the HTTP adapter nor
-`RuntimeToken` imports CNG or `windows-sys`. Linux and macOS must provide native
+`RuntimeToken` imports CNG or `windows-sys`. Additional platforms must provide native
 entropy adapters with the same 32-byte contract; they must not emulate entropy
 using timestamps, process IDs, or a language PRNG.
 
-One security item remains platform-specific and must be completed before a
-non-Windows backend is accepted: token-file access control. The common layer
+Token-file access control is platform-specific. The common layer
 uses atomic `create_new` behavior, while each native adapter must harden the
 result for the current user (a restricted DACL on Windows and mode `0600` on
 Linux/macOS) and test that contract. Inherited directory permissions alone are
@@ -86,18 +110,18 @@ not considered a portable guarantee.
 
 ## Adapter mapping
 
-| Capability | Windows now | Linux candidate | macOS candidate |
+| Capability | Windows now | Linux candidate | macOS foreground adapter |
 |---|---|---|---|
-| Ownership boundary | Job Object | process group plus proven descendant strategy; evaluate `pidfd`, subreaper, or scoped cgroup | process group plus explicit descendant observation |
+| Ownership boundary | Job Object | process group plus proven descendant strategy; evaluate `pidfd`, subreaper, or scoped cgroup | private session and kernel group membership |
 | Graceful stop | targeted Ctrl+Break | `SIGTERM` to owned process group | `SIGTERM` to owned process group |
 | Forced stop | `TerminateJobObject` | bounded `SIGKILL` through the chosen ownership boundary | bounded `SIGKILL` to verified owned group |
-| Exit observation | process handle / Job query | `pidfd` or wait primitives | `kqueue` / wait primitives |
-| Port diagnostics | IP Helper TCP tables | netlink or `/proc` adapter | `sysctl` or `libproc` adapter |
-| Owned-process names for status | Toolhelp process snapshot (best effort) | `/proc/<pid>/comm` or equivalent | `libproc`/`proc_pidpath` equivalent |
+| Exit observation | process handle / Job query | `pidfd` or wait primitives | `waitid(WNOWAIT)` |
+| Port diagnostics | IP Helper TCP tables | netlink or `/proc` adapter | kernel TCP table via netstat |
+| Owned-process names for status | Toolhelp process snapshot (best effort) | `/proc/<pid>/comm` or equivalent | `proc_name` via libproc |
 | Supervisor shutdown | console handler plus shared authenticated control request | POSIX signal adapter plus the same control request | POSIX signal adapter plus the same control request |
 | Per-service shutdown evidence | `TreeStopReport` from Job Object adapter | Same shared report from process-group/cgroup adapter | Same shared report from process-group adapter |
-| Secure token entropy | CNG `BCryptGenRandom` | `getrandom(2)` or equivalent OS API | `SecRandomCopyBytes` or equivalent OS API |
-| Token-file permissions | protected current-user-only DACL | mode `0600` (future) | mode `0600` (future) |
+| Secure token entropy | CNG `BCryptGenRandom` | `getrandom(2)` or equivalent OS API | `/dev/urandom` |
+| Token-file permissions | protected current-user-only DACL | mode `0600` (future) | mode `0600` plus cleared ACL |
 | HTTP control/client | shared `std::net` adapter | same shared adapter | same shared adapter |
 | Loopback HTTP health | shared `std::net` adapter | same shared adapter | same shared adapter |
 | Development reload request | bounded local file signal plus PowerShell runner | same file-signal contract plus future native runner | same file-signal contract plus future native runner |
@@ -105,7 +129,7 @@ not considered a portable guarantee.
 | Live service logs | Windows pipe pump persists then publishes to shared `LiveLogHub` | Unix pipe pump uses the same `ServiceLogSink` | Unix pipe pump uses the same `ServiceLogSink` |
 | Human timestamp rendering | shared local-offset or UTC presentation; persistence remains UTC | same shared adapter | same shared adapter |
 
-The Linux and macOS entries are design candidates, not implemented promises.
+The Linux entries and macOS watcher are planned.
 Each backend must independently pass the same ownership safety contract before
 it is considered supported.
 
@@ -114,7 +138,7 @@ by executable name. The `ownedPids` list and the platform ownership boundary
 remain authoritative; a missing or stale process name must degrade to
 `unknown`, never to a failed lifecycle or health state.
 
-## Current portability assessment
+## Original porting checklist
 
 | Area | Assessment | Required before Linux/macOS support |
 |---|---|---|
@@ -135,7 +159,7 @@ remain authoritative; a missing or stale process name must degrade to
 | Timestamp semantics | Canonical UTC persistence and machine protocols; local or UTC human rendering with explicit offset | Verify native local-offset discovery and retain UTC JSON fixtures |
 
 The foreground-host extraction now precedes the second OS implementation.
-Linux or macOS support must populate the compile-time `platform::host`
+Additional OS backends must populate the compile-time `platform::host`
 composition and must not copy the interactive/API lifecycle logic into a
 parallel platform file.
 
@@ -169,7 +193,7 @@ src/
     host.rs                # compile-time active host composition
     windows/               # implemented Win32 adapter
     linux/                 # reserved Linux adapter boundary
-    macos/                 # reserved macOS adapter boundary
+    macos/                 # macOS foreground adapter
 ```
 
 `windows-sys` is declared under Cargo's `cfg(windows)` dependency section, so

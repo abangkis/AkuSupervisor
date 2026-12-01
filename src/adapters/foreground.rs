@@ -1104,7 +1104,9 @@ impl fmt::Display for ForegroundError {
             Self::RegistryBuild(error) => error.fmt(formatter),
             Self::RuntimeToken(error) => error.fmt(formatter),
             Self::RuntimeInstance(error) => error.fmt(formatter),
-            Self::TokenPermissions(error) => error.fmt(formatter),
+            Self::TokenPermissions(error) => {
+                write!(formatter, "failed to secure control token: {error}")
+            }
             Self::Journal(error) => error.fmt(formatter),
             Self::CooperativeAction(error) => error.fmt(formatter),
             Self::ControlApi(error) => error.fmt(formatter),

@@ -1,4 +1,4 @@
-#![cfg(all(windows, feature = "test-fixtures"))]
+#![cfg(all(any(windows, target_os = "macos"), feature = "test-fixtures"))]
 
 use std::fs;
 use std::io::{Read, Write};
@@ -12,6 +12,15 @@ use serde_json::json;
 
 const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[cfg(windows)]
+const CONFIG_ROOT_ENV: &str = "LOCALAPPDATA";
+#[cfg(target_os = "macos")]
+const CONFIG_ROOT_ENV: &str = "HOME";
+#[cfg(windows)]
+const CONFIG_DIRECTORY: &str = "AkuSupervisor";
+#[cfg(target_os = "macos")]
+const CONFIG_DIRECTORY: &str = "Library/Application Support/AkuSupervisor";
+
 fn supervisor() -> &'static str {
     env!("CARGO_BIN_EXE_aku-supervisor")
 }
@@ -24,7 +33,7 @@ fn process_fixture() -> &'static str {
 #[allow(clippy::too_many_lines)]
 fn foreground_cli_runs_registered_lifecycle_and_cleans_up() {
     let directory = TestDirectory::create();
-    let config_directory = directory.path.join("AkuSupervisor");
+    let config_directory = directory.path.join(CONFIG_DIRECTORY);
     fs::create_dir_all(&config_directory).expect("create default config directory");
     let config_path = config_directory.join("services.json");
     let control_port = available_port();
@@ -72,7 +81,7 @@ fn foreground_cli_runs_registered_lifecycle_and_cleans_up() {
 
     let child = Command::new(supervisor())
         .env_remove("AKU_SUPERVISOR_CONFIG")
-        .env("LOCALAPPDATA", &directory.path)
+        .env(CONFIG_ROOT_ENV, &directory.path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -80,7 +89,7 @@ fn foreground_cli_runs_registered_lifecycle_and_cleans_up() {
         .expect("start foreground supervisor");
     let mut guard = ChildGuard::new(child);
     assert_supervisor_stayed_running(&mut guard);
-    let initial_status = run_client(&directory.path, &["status"]);
+    let initial_status = wait_for_control_client(&directory.path);
     assert!(
         initial_status.status.success(),
         "missing idle paths must not block startup status: {initial_status:?}"
@@ -186,7 +195,7 @@ fn foreground_cli_runs_registered_lifecycle_and_cleans_up() {
 #[allow(clippy::too_many_lines)]
 fn authenticated_remote_shutdown_uses_foreground_cleanup_and_audit() {
     let directory = TestDirectory::create();
-    let config_directory = directory.path.join("AkuSupervisor");
+    let config_directory = directory.path.join(CONFIG_DIRECTORY);
     fs::create_dir_all(&config_directory).expect("create default config directory");
     let config_path = config_directory.join("services.json");
     let control_port = available_port();
@@ -220,7 +229,7 @@ fn authenticated_remote_shutdown_uses_foreground_cleanup_and_audit() {
 
     let child = Command::new(supervisor())
         .env_remove("AKU_SUPERVISOR_CONFIG")
-        .env("LOCALAPPDATA", &directory.path)
+        .env(CONFIG_ROOT_ENV, &directory.path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -327,8 +336,12 @@ fn assert_console_events(stdout: &str, stderr: &str) {
 }
 
 fn verify_read_only_mcp(local_app_data: &std::path::Path, port: u16) {
-    let token = fs::read_to_string(local_app_data.join("AkuSupervisor/.runtime/control-token"))
-        .expect("read MCP bearer token");
+    let token = fs::read_to_string(
+        local_app_data
+            .join(CONFIG_DIRECTORY)
+            .join(".runtime/control-token"),
+    )
+    .expect("read MCP bearer token");
 
     let (status, initialized) = mcp_request(
         port,
@@ -421,7 +434,7 @@ fn verify_stdio_proxy(local_app_data: &std::path::Path) {
     let mut child = Command::new(supervisor())
         .arg("mcp-proxy")
         .env_remove("AKU_SUPERVISOR_CONFIG")
-        .env("LOCALAPPDATA", local_app_data)
+        .env(CONFIG_ROOT_ENV, local_app_data)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -563,12 +576,22 @@ fn verify_remote_control(local_app_data: &std::path::Path) {
         "remote status failed: {running:?}"
     );
     assert!(String::from_utf8_lossy(&running.stdout).contains("\"lifecycle\": \"running\""));
-    let logs = run_client(
-        local_app_data,
-        &["logs", "fixture", "--stream", "stdout", "--tail", "10"],
-    );
-    assert!(logs.status.success(), "remote logs failed: {logs:?}");
-    assert!(String::from_utf8_lossy(&logs.stdout).contains("process fixture root started"));
+    let deadline = Instant::now() + EXIT_TIMEOUT;
+    loop {
+        let logs = run_client(
+            local_app_data,
+            &["logs", "fixture", "--stream", "stdout", "--tail", "10"],
+        );
+        assert!(logs.status.success(), "remote logs failed: {logs:?}");
+        if String::from_utf8_lossy(&logs.stdout).contains("process fixture root started") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "fixture stdout was not captured: {logs:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 
     let stopped = run_client(
         local_app_data,
@@ -635,7 +658,7 @@ fn run_client(local_app_data: &std::path::Path, arguments: &[&str]) -> std::proc
     Command::new(supervisor())
         .args(arguments)
         .env_remove("AKU_SUPERVISOR_CONFIG")
-        .env("LOCALAPPDATA", local_app_data)
+        .env(CONFIG_ROOT_ENV, local_app_data)
         .output()
         .expect("run control client")
 }
@@ -691,6 +714,8 @@ struct TestDirectory {
 
 impl TestDirectory {
     fn create() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock after epoch")
@@ -698,7 +723,7 @@ impl TestDirectory {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join("foreground-fixtures")
-            .join(format!("{}-{unique}", std::process::id()));
+            .join(format!("{}-{unique}-{sequence}", std::process::id()));
         fs::create_dir_all(&path).expect("create fixture directory");
         Self { path }
     }

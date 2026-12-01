@@ -1,6 +1,6 @@
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -49,17 +49,8 @@ impl RuntimeToken {
         }
         let value = generate().map_err(RuntimeTokenError::Generate)?;
         let token = Self::parse(path, &value)?;
-        match OpenOptions::new().write(true).create_new(true).open(path) {
-            Ok(mut file) => {
-                file.write_all(token.0.as_bytes())
-                    .and_then(|()| file.write_all(b"\n"))
-                    .and_then(|()| file.sync_all())
-                    .map_err(|source| RuntimeTokenError::Write {
-                        path: path.to_owned(),
-                        source,
-                    })?;
-                Ok(token)
-            }
+        match crate::platform::write_new_token(path, &token.0) {
+            Ok(()) => Ok(token),
             Err(source) if source.kind() == io::ErrorKind::AlreadyExists => Self::load(path),
             Err(source) => Err(RuntimeTokenError::Write {
                 path: path.to_owned(),

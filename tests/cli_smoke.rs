@@ -94,7 +94,7 @@ fn no_argument_reports_the_missing_default_configuration() {
     assert!(stderr.contains("use --config <path>"));
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn no_argument_reports_the_unsupported_lifecycle_platform() {
     let output = binary()

@@ -1140,7 +1140,7 @@ fn parse_request_id(value: &OsString) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn run_foreground(explicit_config: Option<PathBuf>, timezone: DisplayTimezone) -> ExitCode {
     let resolved = match crate::adapters::config_path::resolve_config_path(explicit_config) {
         Ok(resolved) => resolved,
@@ -2345,7 +2345,7 @@ fn format_simple_status(response: &serde_json::Value, show_pids: bool) -> Result
     Ok(lines.join("\n"))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn run_foreground(_explicit_config: Option<PathBuf>, _timezone: DisplayTimezone) -> ExitCode {
     eprintln!("error: no lifecycle platform adapter is implemented for this operating system");
     ExitCode::FAILURE

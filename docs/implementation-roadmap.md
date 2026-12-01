@@ -824,7 +824,7 @@ the default development supervisor.
 
 ### Phase 9 - Linux and macOS platform adapters
 
-Status: **Boundary prepared; implementation deferred until the Windows MVP is stable**
+Status: **macOS foreground process groups implemented. Linux and full macOS containment remain open.**
 
 The shared contracts and proposed adapter strategies are maintained in
 [Platform Portability Boundary](platform-portability.md).

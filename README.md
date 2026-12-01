@@ -17,8 +17,12 @@ has passed live Chrome validation without closing Chrome or its source tabs.
 
 Rust is the implementation language, targeting `x86_64-pc-windows-msvc` for the
 initial AkuWorkspace pilot. Platform-neutral application ports and separate
-Windows, Linux, and macOS adapter boundaries keep future OS ports isolated from
-the lifecycle core. Only the Windows adapter is implemented today.
+Windows, Linux, and macOS adapter boundaries isolate OS integration from
+the lifecycle core. macOS can run registered foreground services whose
+children stay in the service process group. Use a configuration with native
+executable paths, then run `cargo run -- run --config /path/to/services.json`.
+See the [macOS ownership boundary](docs/platform-portability.md#macos-foreground-services)
+for shutdown behavior and limitations.
 
 See [code and dashboard structure](docs/code-structure.md) for module ownership,
 embedded assets, and shared MCP script helpers.

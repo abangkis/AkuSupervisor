@@ -11,7 +11,7 @@ pub mod control_http;
 pub mod cooperative_extensions;
 mod dashboard_assets;
 pub mod development_shutdown;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod foreground;
 pub mod http_health;
 mod http_response;

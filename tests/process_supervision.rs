@@ -1,4 +1,4 @@
-#![cfg(all(windows, feature = "test-fixtures"))]
+#![cfg(all(any(windows, target_os = "macos"), feature = "test-fixtures"))]
 
 use std::fs;
 use std::io::Write;
@@ -18,6 +18,15 @@ use aku_supervisor::adapters::registration::{
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
+#[cfg(windows)]
+const CONFIG_ROOT_ENV: &str = "LOCALAPPDATA";
+#[cfg(target_os = "macos")]
+const CONFIG_ROOT_ENV: &str = "HOME";
+#[cfg(windows)]
+const CONFIG_DIRECTORY: &str = "AkuSupervisor";
+#[cfg(target_os = "macos")]
+const CONFIG_DIRECTORY: &str = "Library/Application Support/AkuSupervisor";
+
 fn supervisor() -> &'static str {
     env!("CARGO_BIN_EXE_aku-supervisor")
 }
@@ -29,7 +38,7 @@ fn process_fixture() -> &'static str {
 #[test]
 fn terminal_tree_is_reaped_and_on_failure_is_capped_and_audited() {
     let directory = TestDirectory::create();
-    let config_directory = directory.path.join("AkuSupervisor");
+    let config_directory = directory.path.join(CONFIG_DIRECTORY);
     fs::create_dir_all(&config_directory).expect("create config directory");
     let config_path = config_directory.join("services.json");
     let config = json!({
@@ -52,7 +61,7 @@ fn terminal_tree_is_reaped_and_on_failure_is_capped_and_audited() {
 
     let child = Command::new(supervisor())
         .env_remove("AKU_SUPERVISOR_CONFIG")
-        .env("LOCALAPPDATA", &directory.path)
+        .env(CONFIG_ROOT_ENV, &directory.path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -100,7 +109,7 @@ fn registration_change_preserves_running_service_and_supervisor_process() {
     let directory = TestDirectory::create();
     let mut unavailable = root_service("Unavailable idle service");
     unavailable["command"] = json!(directory.path.join("unbuilt-service.exe"));
-    let config_directory = directory.path.join("AkuSupervisor");
+    let config_directory = directory.path.join(CONFIG_DIRECTORY);
     fs::create_dir_all(&config_directory).expect("create config directory");
     let registration_directory = config_directory.join(".runtime/registration");
     fs::create_dir_all(&registration_directory).expect("create registration directory");
@@ -128,7 +137,7 @@ fn registration_change_preserves_running_service_and_supervisor_process() {
 
     let child = Command::new(supervisor())
         .env_remove("AKU_SUPERVISOR_CONFIG")
-        .env("LOCALAPPDATA", &directory.path)
+        .env(CONFIG_ROOT_ENV, &directory.path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -332,7 +341,7 @@ fn client(local_app_data: &Path) -> Command {
     let mut command = Command::new(supervisor());
     command
         .env_remove("AKU_SUPERVISOR_CONFIG")
-        .env("LOCALAPPDATA", local_app_data);
+        .env(CONFIG_ROOT_ENV, local_app_data);
     command
 }
 
@@ -375,12 +384,14 @@ struct TestDirectory {
 
 impl TestDirectory {
     fn create() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "aku-supervisor-process-supervision-{}-{unique}",
+            "aku-supervisor-process-supervision-{}-{unique}-{sequence}",
             std::process::id()
         ));
         fs::create_dir_all(&path).expect("create test directory");
