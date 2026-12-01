@@ -203,6 +203,44 @@ Run the complete verification suite through the convenience script:
 .\scripts\test-phase2.ps1
 ```
 
+### macOS development watcher
+
+From the AkuSupervisor checkout in AkuWorkspace, run:
+
+```sh
+./scripts/dev.sh akusidecar
+```
+
+The watcher uses Python 3.9+, Cargo and the macOS host Go toolchain. It reads
+the development extension ID from the sibling AkuBrowser checkout and builds
+the sibling AkuSidecar command. On first launch it creates
+`config/macos/local-dev-services.json` with absolute workspace paths. The
+default control port is 11121 and the Sidecar health URL is
+`http://127.0.0.1:11122/api/health`. Sidecar uses its configured reasoning
+provider and a development database at `config/macos/.runtime/akusidecar.db`.
+
+Use `./scripts/dev.sh --prepare` to prepare the profile and Sidecar executable
+before starting them. Subsequent launches preserve local profile edits.
+`./scripts/dev.sh` starts the Supervisor alone. To use an existing profile,
+pass `--config /path/to/services.json` or set `AKU_SUPERVISOR_CONFIG`.
+
+In a second terminal, use the ordinary control CLI:
+
+```sh
+./target/debug/aku-supervisor simple-status --pids --config config/macos/local-dev-services.json
+./target/debug/aku-supervisor restart akusidecar --config config/macos/local-dev-services.json
+```
+
+The watcher rebuilds on Rust, dashboard or revision changes. It validates the
+candidate before requesting graceful shutdown. A successful handoff restores
+services observed running immediately before the handoff. Ctrl+C requests
+normal cleanup. Run `python3 scripts/test-macos-dev.py` to exercise lifecycle
+and reload with a disposable database, loopback ports and checkout. It uses
+the deterministic provider by default. Pass `--configured-provider` to test
+the provider from AkuSidecar’s own configuration.
+
+### Windows development watcher
+
 For live AkuSupervisor development, stop any normally running instance with
 `quit` or the authenticated `supervisor shutdown` command, then start the safe
 watcher:

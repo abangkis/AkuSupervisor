@@ -284,6 +284,10 @@ impl Drop for MacProcessTree {
     fn drop(&mut self) {
         if self.signal(libc::SIGKILL).is_ok() {
             let _ = self.child.wait();
+        } else {
+            // Darwin can reject a signal to a group whose only member is
+            // the exited launcher. Collect it even when signaling failed.
+            let _ = self.child.try_wait();
         }
         let _ = self.finish_logs();
     }
@@ -298,6 +302,24 @@ mod tests {
         fn publish(&self, _: &str, _: CapturedLogStream, _: &[u8]) {}
         fn close_stream(&self, _: &str, _: CapturedLogStream) {}
     }
+    #[test]
+    fn dropping_a_gracefully_stopped_group_reaps_its_launcher() {
+        let spec = LaunchSpec::new("/bin/sleep", ["30"], "/", [] as [(&str, &str); 0]);
+        let mut tree = MacProcessSpawner(Arc::new(Sink))
+            .spawn("test", &spec)
+            .unwrap();
+        let pid = tree.root_pid().cast_signed();
+        assert!(tree.stop(Duration::from_secs(2)).unwrap().is_complete());
+        drop(tree);
+        // ECHILD means the owner already collected the exit status.
+        let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        assert_eq!(waited, -1, "launcher {pid} was left waitable");
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+    }
+
     #[test]
     fn exited_launcher_keeps_owned_child_until_forced_stop() {
         let cmd = LaunchSpec::new(

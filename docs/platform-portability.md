@@ -124,12 +124,12 @@ not considered a portable guarantee.
 | Token-file permissions | protected current-user-only DACL | mode `0600` (future) | mode `0600` plus cleared ACL |
 | HTTP control/client | shared `std::net` adapter | same shared adapter | same shared adapter |
 | Loopback HTTP health | shared `std::net` adapter | same shared adapter | same shared adapter |
-| Development reload request | bounded local file signal plus PowerShell runner | same file-signal contract plus future native runner | same file-signal contract plus future native runner |
-| Runtime instance lease | shared `std::fs::File` lock plus PowerShell watcher lease | same Rust lock plus native watcher lease holder | same Rust lock plus native watcher lease holder |
+| Development reload request | bounded local file signal plus PowerShell runner | same file-signal contract plus future native runner | same file-signal contract plus `scripts/dev.sh` |
+| Runtime instance lease | shared `std::fs::File` lock plus PowerShell watcher lease | same Rust lock plus native watcher lease holder | same Rust lock plus a BSD flock held by the watcher |
 | Live service logs | Windows pipe pump persists then publishes to shared `LiveLogHub` | Unix pipe pump uses the same `ServiceLogSink` | Unix pipe pump uses the same `ServiceLogSink` |
 | Human timestamp rendering | shared local-offset or UTC presentation; persistence remains UTC | same shared adapter | same shared adapter |
 
-The Linux entries and macOS watcher are planned.
+The Linux entries are planned.
 Each backend must independently pass the same ownership safety contract before
 it is considered supported.
 
@@ -166,7 +166,7 @@ parallel platform file.
 The development watcher follows the same boundary. The opt-in
 `development_shutdown` adapter uses portable `std::fs` APIs and accepts only a
 bounded, fixed-name request file. `scripts/dev.ps1` is a Windows host adapter,
-not application logic. A Linux or macOS runner may use `watchexec`, shell
+not application logic. The macOS runner uses polling. A Linux runner may use `watchexec`, shell
 notifications, or a native watcher, but must retain these invariants: compile
 before stopping the active binary, keep it alive on build failure, request its
 normal cleanup path, preserve a constant executable path, and restore only the
